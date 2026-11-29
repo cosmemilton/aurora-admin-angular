@@ -1,0 +1,11 @@
+.git
+.github
+.env
+.env.*
+node_modules
+dist
+.output
+.nuxt
+.angular
+coverage
+npm-debug.log*
