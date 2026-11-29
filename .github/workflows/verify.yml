@@ -1,0 +1,14 @@
+name: Verify container
+on:
+  pull_request:
+    branches: [main, master, production]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build --pull -t aurora:ci .
+      - run: bash scripts/gitops-smoke.sh aurora:ci

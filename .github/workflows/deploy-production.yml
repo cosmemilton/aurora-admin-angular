@@ -1,0 +1,55 @@
+name: Verify and promote production
+on:
+  push:
+    branches: [production]
+    paths-ignore: [gitops/production-values.yaml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: aurora-production
+  cancel-in-progress: true
+jobs:
+  promote:
+    if: github.ref == 'refs/heads/production'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and smoke-test the immutable production image
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:$GITHUB_SHA"
+          docker build --pull -t "$image" .
+          bash scripts/gitops-smoke.sh "$image"
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+      - name: Push SHA-only image
+        id: image
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE" | tee "$RUNNER_TEMP/aurora-push.log"
+          digest=$(grep -oE 'digest: sha256:[a-f0-9]{64}' "$RUNNER_TEMP/aurora-push.log" | tail -1 | cut -d ' ' -f 2)
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Commit the verified digest for Argo CD
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          set -euo pipefail
+          git fetch origin production
+          if [[ "$(git rev-parse origin/production)" != "$GITHUB_SHA" ]]; then
+            echo 'Production advanced; refusing to promote a stale digest.'
+            exit 0
+          fi
+          test "$(grep -c '^  digest: ' gitops/production-values.yaml)" = 1
+          sed -i -E "s/^  digest: .*/  digest: \"$DIGEST\"/" gitops/production-values.yaml
+          git add gitops/production-values.yaml
+          if git diff --cached --quiet; then exit 0; fi
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'chore: promote Aurora production digest [skip ci]'
+          git push origin HEAD:production
